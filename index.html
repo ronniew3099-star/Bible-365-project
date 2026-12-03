@@ -824,7 +824,20 @@ async function applyCarryPlan(mode){
  const carry=getCarryOverChapterIndexes();
  if(mode!=="reschedule"&&!carry.length){showToast("No carry-over chapters to catch up on right now.");return;}
  // Switching plans first undoes the old one, so the new plan starts from
- // the true backlog instead of stacking on top of it.
+ // the true backlog instead of stacking on top of it. That undo runs
+ // before the confirmations below, so snapshot everything it can touch
+ // (the plan anchor, the plan record, and the "unable" lists an ignore
+ // plan set aside) and put it all back if the choice is cancelled or
+ // declined: backing out leaves the plan exactly as it was.
+ const savedAnchor=state.planAnchor?{...state.planAnchor}:null;
+ const savedPlan=state.carryOverPlan?{...state.carryOverPlan,chapters:[...state.carryOverPlan.chapters]}:null;
+ const savedUnable={};
+ for(const [date,log] of Object.entries(state.logs||{}))if(log&&Array.isArray(log.unable))savedUnable[date]=[...log.unable];
+ const restoreSnapshot=()=>{
+   state.planAnchor=savedAnchor?{...savedAnchor}:null;
+   state.carryOverPlan=savedPlan?{...savedPlan,chapters:[...savedPlan.chapters]}:null;
+   for(const [date,unable] of Object.entries(savedUnable))if(state.logs[date])state.logs[date].unable=[...unable];
+ };
  clearCarryPlanEffects();
  if(mode==="extra"){
    state.carryOverPlan={mode:"extra",startDate:todayISO(),chapters:carry,prevAnchor:null};
@@ -836,16 +849,16 @@ async function applyCarryPlan(mode){
    showToast("Spread over the next 7 days. A few carry-over chapters join each day's reading.");
  }else if(mode==="reschedule"){
    const next=firstUnread();
-   if(next>=CHAPTERS.length){showToast("You've completed the entire Bible reading sequence!");return;}
+   if(next>=CHAPTERS.length){restoreSnapshot();showToast("You've completed the entire Bible reading sequence!");return;}
    const ok=await confirmDialog(`Start fresh from today? Your plan will continue from ${CHAPTERS[next]} at your normal pace, and your finish date will move later. Your completed chapters stay finished.`);
-   if(!ok)return;
+   if(!ok){restoreSnapshot();return;}
    const prevAnchor=resetPlanToFirstUnread();
    state.carryOverPlan={mode:"reschedule",startDate:todayISO(),chapters:[],prevAnchor};
    saveState();
    showToast(`Fresh start. Your plan continues from ${CHAPTERS[next]}.`);
  }else if(mode==="ignore"){
    const ok=await confirmDialog(`Let go of these ${carry.length} carry-over chapters? They will move to your Skipped list and leave your plan. You can bring them back any time.`);
-   if(!ok)return;
+   if(!ok){restoreSnapshot();return;}
    const log=logFor(todayISO());
    log.unable=[...new Set([...(log.unable||[]),...carry])].sort((a,b)=>a-b);
    state.carryOverPlan={mode:"ignore",startDate:todayISO(),chapters:carry,prevAnchor:null};
@@ -1311,7 +1324,10 @@ function formatCarryGroup(g){return g.start===g.end?g.book+" "+g.start:g.book+" 
 // or whenever a catch-up plan is running, so the plan can always be
 // changed or stopped. The four choices are always offered while
 // carry-over exists; the active one is disabled because it is already
-// on. The short status line stays visible on the Read page without
+// on. "Start fresh" is the exception: it is a one-time action, not a
+// running plan, so it is never disabled — new carry-over can pile up
+// against the fresh-start anchor, and starting fresh again is the
+// remedy. The short status line stays visible on the Read page without
 // opening the dropdown; the full detail and the Stop button live in
 // the menu.
 function renderCarryRecovery(carry){
@@ -1379,7 +1395,7 @@ function renderCarryRecovery(carry){
      b.style.cssText="display:block;width:100%;text-align:left;margin:0 0 8px;padding:10px 12px";
      b.innerHTML=`<strong>${c.title}</strong><span class="subtle" style="display:block;margin-top:2px">${c.desc}</span>`;
      b.setAttribute("aria-label",`${c.title}. ${c.desc}`);
-     if(plan&&plan.mode===c.mode){b.disabled=true;b.style.opacity=".6";}
+     if(plan&&plan.mode===c.mode&&c.mode!=="reschedule"){b.disabled=true;b.style.opacity=".6";}
      b.addEventListener("click",()=>applyCarryPlan(c.mode));
      choices.appendChild(b);
    }
